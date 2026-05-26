@@ -166,7 +166,8 @@ class MintStick:
                     fs_iter = self.fsmodel.iter_next(fs_iter)
 
             self.format_back_button = self.wTree.get_object("format_back_button")
-            self.format_back_button.connect("clicked", self.on_format_back)
+            if self.format_back_button is not None:
+                self.format_back_button.connect("clicked", self.on_format_back)
 
             self.get_devices()
             self.select_device(usb_path_arg)
@@ -206,8 +207,11 @@ class MintStick:
     def get_devices(self):
         self.go_button.set_sensitive(False)
         self.devicemodel.clear()
-        detected_drives = []
+        detected_drives = {}
         self.dev = None
+
+        self.udisks_client = UDisks.Client.new_sync()
+        self.udisk_listener_id = self.udisks_client.connect("changed", lambda client: self.get_devices())
 
         manager = self.udisks_client.get_object_manager()
 
@@ -218,39 +222,49 @@ class MintStick:
                     drive = self.udisks_client.get_drive_for_block(block)
                     if drive is not None:
                         drive_id = drive.get_property('id')
-                        if drive_id in detected_drives:
-                            continue
-                        self.print_drive(drive)
                         is_usb = str(drive.get_property('connection-bus')) in ['usb', 'cpio', 'sdio']
                         size = int(drive.get_property('size'))
                         optical = bool(drive.get_property('optical'))
                         removable = bool(drive.get_property('removable'))
 
                         if is_usb and size > 0 and removable and not optical:
-                            name = block.get_property('device')
-                            name = ''.join([i for i in name if not i.isdigit()])
+                            # Prefer partition blocks over whole-disk blocks
+                            is_partition = obj.get_partition() is not None
+                            if drive_id in detected_drives:
+                                if not is_partition:
+                                    continue
+                            detected_drives[drive_id] = (block, drive, size)
 
-                            drive_vendor = str(drive.get_property('vendor'))
-                            drive_model = str(drive.get_property('model'))
+        for drive_id, (block, drive, size) in detected_drives.items():
+            self.print_drive(drive)
 
-                            if drive_vendor.strip() != "":
-                                drive_model = "%s %s" % (drive_vendor, drive_model)
+            name = block.get_property('device')
+            name = ''.join([i for i in name if not i.isdigit()])
 
-                            if size >= 1000000000000:
-                                size = "%.0fTB" % round(size / 1000000000000)
-                            elif size >= 1000000000:
-                                size = "%.0fGB" % round(size / 1000000000)
-                            elif size >= 1000000:
-                                size = "%.0fMB" % round(size / 1000000)
-                            elif size >= 1000:
-                                size = "%.0fkB" % round(size / 1000)
-                            else:
-                                size = "%.0fB" % round(size)
+            drive_vendor = str(drive.get_property('vendor'))
+            drive_model = str(drive.get_property('model'))
 
-                            item = "%s (%s) - %s" % (drive_model, name, size)
+            if drive_vendor.strip() != "":
+                drive_model = "%s %s" % (drive_vendor, drive_model)
 
-                            detected_drives.append(drive_id)
-                            self.devicemodel.append([name, item])
+            if size >= 1000000000000:
+                size = "%.0fTB" % round(size / 1000000000000)
+            elif size >= 1000000000:
+                size = "%.0fGB" % round(size / 1000000000)
+            elif size >= 1000000:
+                size = "%.0fMB" % round(size / 1000000)
+            elif size >= 1000:
+                size = "%.0fkB" % round(size / 1000)
+            else:
+                size = "%.0fB" % round(size)
+
+            block_label = str(block.get_property('id-label'))
+            if block_label.strip():
+                item = "[%s] %s (%s) - %s" % (block_label, drive_model, name, size)
+            else:
+                item = "%s (%s) - %s" % (drive_model, name, size)
+
+            self.devicemodel.append([name, item])
 
         self.devicelist.set_model(self.devicemodel)
 
@@ -359,6 +373,7 @@ class MintStick:
         GLib.timeout_add(500, self.check_format_job)
 
     def format_job_done(self, rc):
+        self.udisks_client.handler_unblock(self.udisk_listener_id)
         if rc == 0:
             self.show_format_result("dialog-information", _('The USB stick was formatted successfully.'))
             return False
@@ -375,7 +390,6 @@ class MintStick:
         if message is not None:
             self.show_format_result("dialog-error", message)
         self.set_format_sensitive(False)
-        self.udisks_client.handler_unblock(self.udisk_listener_id)
         return False
 
     def do_write(self, widget):
@@ -519,6 +533,7 @@ class MintStick:
 
     def on_format_back(self, widget):
         self.clear_progress()
+        self.label_entry.set_text("USB-FLESH-N")
         self.wTree.get_object("format_stack").set_visible_child_name("format_page")
         self.set_format_sensitive(True)
 
